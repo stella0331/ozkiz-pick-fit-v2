@@ -38,6 +38,40 @@
     </header>
 
     <main id="homeView" class="home">
+      <nav class="home-tabs" role="tablist">
+        <button class="home-tab" role="tab" data-tab="season" id="tabSeasonBtn">시즌 아이템 파악</button>
+        <button class="home-tab" role="tab" data-tab="projects" id="tabProjectsBtn">프로젝트 목록</button>
+      </nav>
+
+      <section id="seasonPanel" class="season-panel" hidden>
+        <div class="home-head">
+          <h1>시즌 아이템 파악</h1>
+        </div>
+        <div class="season-filters">
+          <label class="season-field">
+            <span>개발연도</span>
+            <select id="seasonYearSelect"></select>
+          </label>
+          <label class="season-field">
+            <span>시즌</span>
+            <select id="seasonSeasonSelect"></select>
+          </label>
+          <button class="btn-primary" id="seasonLoadBtn">조회</button>
+          <input type="text" id="seasonSearch" class="season-search" placeholder="제품명 검색" />
+        </div>
+        <div class="season-chip-row">
+          <span class="season-chip-label">복종</span>
+          <div class="chip-group" id="seasonCategoryChips"></div>
+        </div>
+        <div class="season-chip-row">
+          <span class="season-chip-label">진행상태</span>
+          <div class="chip-group" id="seasonStatusChips"></div>
+        </div>
+        <div class="season-summary" id="seasonSummary"></div>
+        <div id="seasonBoard" class="season-board"></div>
+      </section>
+
+      <section id="projectsPanel" hidden>
       <div class="home-head">
         <h1>프로젝트 목록</h1>
         <div class="home-head-actions">
@@ -57,6 +91,7 @@
       </div>
 
       <div class="shoot-grid" id="shootGrid"></div>
+      </section>
     </main>
 
     <main id="editorView" class="editor2" hidden>

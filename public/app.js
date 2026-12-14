@@ -2066,8 +2066,214 @@ el.outfitGrid.addEventListener("click", (e) => {
   else if (act === "view-tryon") openAiModal(rowId, "tryon");
 });
 
+// ---------- Home tabs: [시즌 아이템 파악] / [프로젝트 목록] ----------
+const HOME_TAB_KEY = "ozkiz_pickfit_home_tab";
+const homeTabEls = {
+  buttons: document.querySelectorAll(".home-tab"),
+  season: document.getElementById("seasonPanel"),
+  projects: document.getElementById("projectsPanel"),
+};
+
+function setHomeTab(tab) {
+  if (tab !== "season" && tab !== "projects") tab = "season";
+  state.homeTab = tab;
+  try { localStorage.setItem(HOME_TAB_KEY, tab); } catch (_) { /* storage off — fine */ }
+  homeTabEls.buttons.forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  homeTabEls.season.hidden = tab !== "season";
+  homeTabEls.projects.hidden = tab !== "projects";
+  if (tab === "season") ensureSeasonTab();
+}
+
+homeTabEls.buttons.forEach((b) => b.addEventListener("click", () => setHomeTab(b.dataset.tab)));
+
+function initialHomeTab() {
+  try { return localStorage.getItem(HOME_TAB_KEY) || "season"; } catch (_) { return "season"; }
+}
+
+// ---------- [시즌 아이템 파악] ----------
+// 노션 제품DB를 개발연도·시즌으로 실시간 조회하고, 복종·진행상태 칩으로 좁혀서 제품보드로 쫙 보여줘요.
+// (예: 2027년 · 봄 → 봄 신상이 몇 개인지, 복종별로 몇 개인지)
+const season = {
+  options: null, // { years, seasons, categories, statuses }
+  items: [],
+  loadedKey: "",
+  loading: false,
+  loadToken: 0,
+  selCategories: new Set(),
+  selStatuses: new Set(),
+  search: "",
+  started: false,
+};
+
+const sEl = {
+  year: document.getElementById("seasonYearSelect"),
+  season: document.getElementById("seasonSeasonSelect"),
+  loadBtn: document.getElementById("seasonLoadBtn"),
+  search: document.getElementById("seasonSearch"),
+  catChips: document.getElementById("seasonCategoryChips"),
+  statusChips: document.getElementById("seasonStatusChips"),
+  summary: document.getElementById("seasonSummary"),
+  board: document.getElementById("seasonBoard"),
+};
+
+async function ensureSeasonTab() {
+  if (season.started) return;
+  season.started = true;
+  sEl.summary.textContent = "필터 불러오는 중…";
+  try {
+    season.options = await fetchJSONWithRetry("/api/season-items?options=1");
+  } catch (err) {
+    season.started = false;
+    sEl.summary.textContent = "필터를 불러오지 못했어요: " + err.message;
+    return;
+  }
+  const { years, seasons } = season.options;
+  const sortedYears = [...years].sort((a, b) => b.localeCompare(a));
+  sEl.year.innerHTML = sortedYears.map((y) => `<option value="${escapeHtml(y)}">${escapeHtml(y)}</option>`).join("");
+  sEl.season.innerHTML =
+    `<option value="">전체</option>` +
+    seasons.map((x) => `<option value="${escapeHtml(x)}">${escapeHtml(x)}</option>`).join("");
+  const thisYear = String(new Date().getFullYear() + 1);
+  if (sortedYears.includes(thisYear)) sEl.year.value = thisYear;
+  loadSeasonItems();
+}
+
+async function loadSeasonItems() {
+  const year = sEl.year.value;
+  const seasonVal = sEl.season.value;
+  if (!year) return;
+  const token = ++season.loadToken;
+  season.loading = true;
+  sEl.loadBtn.disabled = true;
+  sEl.board.innerHTML = "";
+  sEl.summary.textContent = "노션에서 불러오는 중…";
+  try {
+    let cursor;
+    let items = [];
+    let pages = 0;
+    do {
+      const qs = new URLSearchParams({ year, season: seasonVal });
+      if (cursor) qs.set("cursor", cursor);
+      const data = await fetchJSONWithRetry("/api/season-items?" + qs.toString());
+      if (token !== season.loadToken) return; // a newer search replaced this one
+      items = items.concat(data.items);
+      cursor = data.hasMore ? data.nextCursor : undefined;
+      sEl.summary.textContent = `노션에서 불러오는 중… (${items.length}개)`;
+      if (++pages >= 50) break;
+      if (cursor) await sleep(350);
+    } while (cursor);
+    season.items = items.filter((p) => p.name);
+    season.loadedKey = year + "|" + seasonVal;
+    season.selCategories.clear();
+    season.selStatuses.clear();
+    renderSeasonTab();
+  } catch (err) {
+    if (token === season.loadToken) sEl.summary.textContent = "불러오기 실패: " + err.message;
+  } finally {
+    if (token === season.loadToken) {
+      season.loading = false;
+      sEl.loadBtn.disabled = false;
+    }
+  }
+}
+
+sEl.loadBtn.addEventListener("click", loadSeasonItems);
+sEl.year.addEventListener("change", loadSeasonItems);
+sEl.season.addEventListener("change", loadSeasonItems);
+sEl.search.addEventListener("input", (e) => {
+  season.search = e.target.value.trim();
+  renderSeasonTab();
+});
+
+function countBy(list, key) {
+  const m = new Map();
+  list.forEach((p) => {
+    const k = p[key] || "(미입력)";
+    m.set(k, (m.get(k) || 0) + 1);
+  });
+  return m;
+}
+
+// Values in the order Notion lists them, then any leftovers (e.g. "(미입력)").
+function orderedKeys(counts, preferred) {
+  const keys = (preferred || []).filter((k) => counts.has(k));
+  counts.forEach((_, k) => { if (!keys.includes(k)) keys.push(k); });
+  return keys;
+}
+
+function renderCountChips(container, counts, order, selected) {
+  container.innerHTML = "";
+  orderedKeys(counts, order).forEach((k) => {
+    const chip = document.createElement("button");
+    chip.className = "filter-chip" + (selected.has(k) ? " on" : "");
+    chip.innerHTML = `${escapeHtml(k)} <span class="chip-count">${counts.get(k)}</span>`;
+    chip.addEventListener("click", () => {
+      toggleSetValue(selected, k);
+      renderSeasonTab();
+    });
+    container.appendChild(chip);
+  });
+  if (selected.size) {
+    const reset = document.createElement("button");
+    reset.className = "link-btn";
+    reset.textContent = "전체";
+    reset.addEventListener("click", () => { selected.clear(); renderSeasonTab(); });
+    container.appendChild(reset);
+  }
+}
+
+function renderSeasonTab() {
+  const opts = season.options || {};
+  const base = season.search ? season.items.filter((p) => p.name.includes(season.search)) : season.items;
+  const byStatus = season.selStatuses.size ? base.filter((p) => season.selStatuses.has(p.status || "(미입력)")) : base;
+  const byCat = season.selCategories.size ? base.filter((p) => season.selCategories.has(p.category || "(미입력)")) : base;
+  // Each chip row counts within the other row's selection, so the numbers always add up to what you see.
+  renderCountChips(sEl.catChips, countBy(byStatus, "category"), opts.categories, season.selCategories);
+  renderCountChips(sEl.statusChips, countBy(byCat, "status"), opts.statuses, season.selStatuses);
+
+  const list = byStatus.filter((p) => !season.selCategories.size || season.selCategories.has(p.category || "(미입력)"));
+  const [year, seasonVal] = season.loadedKey.split("|");
+  const label = `${year}년 ${seasonVal || "전체 시즌"}`;
+  sEl.summary.innerHTML =
+    `<strong>${escapeHtml(label)}</strong> 아이템 <strong class="season-total">${list.length}</strong>개` +
+    (list.length !== season.items.length ? ` <span class="season-sub">(전체 ${season.items.length}개 중)</span>` : "");
+
+  sEl.board.innerHTML = "";
+  if (!list.length) {
+    sEl.board.innerHTML = `<div class="empty-note">조건에 맞는 제품이 없어요.</div>`;
+    return;
+  }
+  const groups = countBy(list, "category");
+  orderedKeys(groups, opts.categories).forEach((cat) => {
+    const items = list
+      .filter((p) => (p.category || "(미입력)") === cat)
+      .sort((a, b) => a.name.localeCompare(b.name, "ko"));
+    const sec = document.createElement("section");
+    sec.className = "season-group";
+    sec.innerHTML =
+      `<h2 class="season-group-title">${escapeHtml(cat)} <span>${items.length}</span></h2>` +
+      `<div class="season-grid">${items
+        .map(
+          (p) => `
+        <a class="season-card" href="${escapeHtml(p.url || "#")}" target="_blank" rel="noopener" title="노션에서 열기">
+          <div class="season-card-img">${productImgHtml(p.id, p.name, false)}</div>
+          <div class="season-card-name">${escapeHtml(p.name)}</div>
+          <div class="season-card-meta">
+            ${p.status ? `<span class="season-status">${escapeHtml(p.status)}</span>` : ""}
+            ${p.season ? `<span>${escapeHtml(p.season)}</span>` : ""}
+            ${p.arrivalDate ? `<span>입고 ${escapeHtml(p.arrivalDate)}</span>` : ""}
+          </div>
+        </a>`
+        )
+        .join("")}</div>`;
+    sEl.board.appendChild(sec);
+  });
+  observeLazyImages(sEl.board, null);
+}
+
 // ---------- Boot ----------
 async function initApp() {
+  setHomeTab(initialHomeTab());
   try {
     await Promise.all([loadThumbBase(), loadCatalog(), loadShoots()]);
   } catch (err) {
